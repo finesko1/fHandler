@@ -1,0 +1,218 @@
+name: File Monitor CI
+
+# Запуск тестирования при push/pull_request в master/dev ветках
+on:
+  push:
+    branches: [ master, dev ]
+  pull_request:
+    branches: [ master, dev ]
+  workflow_dispatch:  # ручной запуск при помощи UI GitHub
+    inputs:
+      test_dirs:
+        description: 'Список тестовых директорий'
+        required: false
+        default: 'test1,test2,test3'
+
+jobs:
+  test-scripts:
+    name: Анализ работы скриптов
+    runs-on: ubuntu-latest
+    
+    steps:
+      # Копируем репозиторий в корень ВМ
+      - name: Checkout репозитория
+        uses: actions/checkout@v4
+
+      # Выдаем права выполнения файлам
+      - name: Установка прав на скрипты
+        run: |
+          chmod +x start.sh report.sh
+          echo "Назначены права исполняемым файлам"
+
+      # Проверка синтаксиса
+      - name: Проверка синтаксиса Bash
+        run: |
+          echo "Проверка синтаксиса start.sh"
+          bash -n start.sh
+          echo "Проверка синтаксиса report.sh"
+          bash -n report.sh
+          echo "Синтаксис проверен"
+
+      # Работа с каталогами
+      - name: Подготовка тестовой среды
+        run: |
+          # Создаем директории согласно списку переменных или инициализируем их при автоматическом тестировании
+          DIRS="${{ github.event.inputs.test_dirs || 'test1,test2,test3' }}"
+          
+          echo "Папки для отслеживания: $DIRS"
+          IFS=',' read -ra DIR_ARRAY <<< "$DIRS" # Преобразуем строку в массив
+          for dir in "${DIR_ARRAY[@]}"; do
+            mkdir -p "$dir"
+            echo "Директория создана: $dir"
+          done
+          
+          # Создаем тестовые файлы
+          echo "Создаем тестовые файлы"
+          for dir_index in "${!DIR_ARRAY[@]}"; do
+            dir="${DIR_ARRAY[$dir_index]}"
+            
+            # Разные типы файлов для разных директорий
+            case $((dir_index % 3)) in
+              0)
+                # Текстовые файлы
+                for i in {1..3}; do
+                  echo "Начальное содержание текстового файла" > "$dir/file_1_$i.txt"
+                done
+                ;;
+              1)
+                # Лог файлы
+                for i in {1..3}; do
+                  echo "Начальное содержание иного файла" > "$dir/file_2_$i.log"
+                done
+                ;;
+              2)
+                # Файлы данных
+                for i in {1..2}; do
+                  echo "Начальное содержание 3 файла" > "$dir/file_3_$i.dat"
+                done
+                ;;
+            esac
+            
+            echo "  Файлы в $dir/:"
+            ls -la "$dir/" 2>/dev/null | head -5 || echo "    (нет файлов)"
+          done
+
+      # Проверка работы start.sh
+      - name: Тест запуска мониторинга
+        timeout-minutes: 2
+        run: |
+          echo "Анализ каталогов"
+          
+          # Получаем те же директории, что и в предыдущем шаге
+          DIRS="${{ github.event.inputs.test_dirs || 'test1,test2,test3' }}"
+          IFS=',' read -ra DIR_ARRAY <<< "$DIRS"
+          
+          # Запускаем start.sh на 40 секунд
+          echo "Запускаю: ./start.sh ${DIR_ARRAY[@]}"
+          timeout 40s ./start.sh "${DIR_ARRAY[@]}" &
+          MONITOR_PID=$!
+          
+          # Время для работы скрипта
+          sleep 5
+          
+          # Изменяем существующие файлы
+          for dir in "${DIR_ARRAY[@]}"; do
+            find "$dir" -type f 2>/dev/null | head -2 | while read file; do
+              echo "Новое содержимое" >> "$file"
+              echo "Изменен: $file"
+              sleep 2
+            done
+          done
+          
+          # Создаем новые файлы
+          for dir in "${DIR_ARRAY[@]}"; do
+            new_file="$dir/newfile.txt"
+            echo "Новый файл" > "$new_file"
+            echo "Создан: $new_file"
+            sleep 2
+          done
+          
+          # Удаляем некоторые файлы (должно быть обнаружено при следующей проверке)
+          for dir in "${DIR_ARRAY[@]}"; do
+            find "$dir" -name "*.txt" 2>/dev/null | head -1 | while read file; do
+              rm -f "$file" && echo "Удален: $file"
+            done
+            sleep 2
+          done
+          
+          sleep 10
+          
+          # Останавливаем монитор
+          kill $MONITOR_PID 2>/dev/null || true
+          wait $MONITOR_PID 2>/dev/null || true
+          
+          echo "Скрипт остановлен"
+
+      # Проверка создания логов
+      - name: Проверка логов
+        run: |
+          echo "Проверка логов"
+          
+          if [ -d "file_logs" ]; then
+            echo "Директория логов существует"
+            ls -la file_logs/
+            
+            if [ -f "file_logs/changes.log" ]; then
+              echo "Файл changes.log создан"
+              echo "Количество записей: $(wc -l < file_logs/changes.log)"
+              echo "Последние 5 записей:"
+              tail -5 file_logs/changes.log || echo "Не удалось прочитать лог"
+            else
+              echo "Файл changes.log не создан"
+              exit 1
+            fi
+            
+            if [ -f "file_logs/file_sizes.txt" ]; then
+              echo "Файл file_sizes.txt создан"
+              echo "Количество отслеживаемых файлов: $(wc -l < file_logs/file_sizes.txt)"
+            else
+              echo "Файл file_sizes.txt не создан"
+              exit 1
+            fi
+          else
+            echo "Директория file_logs не создана"
+            exit 1
+          fi
+
+      # Проверка работы report.sh
+      - name: Тест генерации отчета
+        run: |
+          echo "Тест работы report.sh"
+          
+          ./report.sh
+          echo "Отчет сгенерирован"
+
+      # Сохранение артефактов
+      - name: Сохранение артефактов
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitor-results-${{ github.run_number }}
+          path: |
+            file_logs/
+          retention-days: 7
+
+      # Итоговый отчет
+      - name: Итоговый отчет
+        if: always()
+        run: |
+          echo "Итоги тестирования"
+          echo "Директории: ${{ github.event.inputs.test_dirs || 'test1,test2,test3' }}"
+          
+          if [ -d "file_logs" ]; then
+            if [ -f "file_logs/changes.log" ]; then
+              changes=$(wc -l < file_logs/changes.log)
+              new_files=$(grep -c "НОВЫЙ" file_logs/changes.log 2>/dev/null || echo 0)
+              modified=$(grep -c "ИЗМЕНЕН" file_logs/changes.log 2>/dev/null || echo 0)
+              echo "Зафиксировано: $changes изменений ($new_files новых, $modified изменений)"
+            else
+              echo "Файл changes.log не создан"
+            fi
+          else
+            echo "Директория логов не создана"
+          fi
+      
+      # Проверка обработки ошибок
+      - name: Тест обработки ошибок
+        run: |
+          echo "Тест обработки ошибок"
+          
+          # start.sh без аргументов
+          ./start.sh 2>&1 | grep -q "укажите папки" && echo "Ошибка без аргументов корректна"
+          
+          # start.sh с несуществующей директорией
+          timeout 3s ./start.sh nonexistent_dir 2>&1 | grep -q "не существует" && echo "Предупреждение о несуществующей директории"
+          
+          # report.sh без логов (сначала удаляем логи)
+          rm -rf file_logs
+          ./report.sh 2>&1 | grep -q "лог-файл не найден" && echo "Ошибка при отсутствии логов корректна"
