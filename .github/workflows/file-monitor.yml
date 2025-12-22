@@ -88,6 +88,10 @@ jobs:
         run: |
           echo "Анализ каталогов"
           
+          # Получаем те же директории, что и в предыдущем шаге
+          DIRS="${{ github.event.inputs.test_dirs || 'test1,test2,test3' }}"
+          IFS=',' read -ra DIR_ARRAY <<< "$DIRS"
+          
           # Запускаем start.sh на 40 секунд
           echo "Запускаю: ./start.sh ${DIR_ARRAY[@]}"
           timeout 40s ./start.sh "${DIR_ARRAY[@]}" &
